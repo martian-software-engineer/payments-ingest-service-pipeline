@@ -1,0 +1,53 @@
+name: ingest-regression
+
+on:
+  pull_request:
+    paths:
+      - "consumer-service/**"
+      - "docker-compose.yml"
+      - ".github/workflows/ingest-regression.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ingest-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rebalance-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        design: [A, B]
+    defaults:
+      run:
+        working-directory: consumer-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: consumer-service/package-lock.json
+
+      - name: Start Kafka, Postgres and Redis
+        working-directory: .
+        run: |
+          docker compose up -d --wait kafka postgres redis
+          docker compose up kafka-init --exit-code-from kafka-init
+
+      - run: npm ci
+      - run: npx tsc --noEmit -p .
+      - run: npm run migrate
+
+      - name: Rebalance + slow fraud + Redis flush integration test
+        run: npm test
+        env:
+          TEST_DESIGNS: ${{ matrix.design }}
+
+      - name: Service logs on failure
+        if: failure()
+        working-directory: .
+        run: docker compose logs --tail=200 kafka postgres redis
